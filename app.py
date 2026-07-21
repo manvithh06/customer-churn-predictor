@@ -87,24 +87,62 @@ with tab1:
 # ── Tab 2: Single Account Prediction ──────────────────────
 with tab2:
     st.header("Predict Churn Risk for a Single Account")
-    st.markdown("Enter the account details below to get an instant risk assessment.")
     
-    # Upload CSV option
     uploaded = st.file_uploader(
-        "Upload account CSV (must have same columns as training data)",
+        "Upload account CSV",
         type=['csv']
     )
     
     if uploaded:
         input_df = pd.read_csv(uploaded)
         
-        # Align columns
+        # Apply same cleaning as training
+        input_df = input_df.replace('-', np.nan)
+        input_df = input_df.replace('—', np.nan)
+        
+        # Drop identifiers
+        input_df.drop(columns=['account_id', 'company_name'], 
+                      inplace=True, errors='ignore')
+        
+        # Fix auto_renew
+        if 'auto_renew' in input_df.columns:
+            input_df['auto_renew'] = input_df['auto_renew'].map(
+                lambda x: 1 if str(x).lower() in ['y', 'yes', 'true', '1']
+                else 0 if str(x).lower() in ['n', 'no', 'false', '0']
+                else 0
+            )
+        
+        # Parse dates and create features
+        if 'signup_date' in input_df.columns:
+            input_df['signup_date'] = pd.to_datetime(input_df['signup_date'], errors='coerce')
+            input_df['days_since_signup'] = (pd.Timestamp.now() - input_df['signup_date']).dt.days
+            input_df.drop(columns=['signup_date'], inplace=True)
+        
+        if 'last_login_date' in input_df.columns:
+            input_df['last_login_date'] = pd.to_datetime(input_df['last_login_date'], errors='coerce')
+            input_df['days_since_last_login'] = (pd.Timestamp.now() - input_df['last_login_date']).dt.days
+            input_df.drop(columns=['last_login_date'], inplace=True)
+        
+        # Label encode categoricals
+        from sklearn.preprocessing import LabelEncoder
+        le = LabelEncoder()
+        cat_cols = input_df.select_dtypes(include=['object']).columns
+        for col in cat_cols:
+            input_df[col] = le.fit_transform(input_df[col].astype(str))
+        
+        # Fill NaN
+        input_df = input_df.fillna(0)
+        
+        # Drop target if present
+        input_df.drop(columns=['churned'], inplace=True, errors='ignore')
+        
+        # Align to model features
         for col in feature_names:
             if col not in input_df.columns:
                 input_df[col] = 0
-        
         X_input = input_df[feature_names]
         
+        # Predict
         proba = model.predict_proba(X_input)[:, 1]
         input_df['Churn Probability'] = proba
         input_df['Risk Level'] = pd.Series(proba).apply(risk_label)
@@ -113,32 +151,6 @@ with tab2:
             input_df[['Churn Probability', 'Risk Level']],
             use_container_width=True
         )
-        
-        # SHAP explanation for top risk account
-        top_idx = proba.argmax()
-        st.subheader(f"Why is Account #{top_idx} at risk?")
-        
-        shap_vals = explainer.shap_values(X_input.iloc[[top_idx]])
-        
-        fig, ax = plt.subplots(figsize=(10, 5))
-        shap.waterfall_plot(
-            shap.Explanation(
-                values=shap_vals[0],
-                base_values=explainer.expected_value,
-                data=X_input.iloc[top_idx].values,
-                feature_names=feature_names
-            ),
-            show=False
-        )
-        st.pyplot(fig)
-        plt.close()
-        
-        st.markdown("""
-        **How to read this chart:**
-        - 🔴 Red bars push the prediction TOWARD churn
-        - 🔵 Blue bars push the prediction AWAY from churn
-        - The longer the bar, the stronger the signal
-        """)
 
 # ── Tab 3: Model Explainability ────────────────────────────
 with tab3:
